@@ -8,6 +8,8 @@ from the same agent remain distinct nodes.
 from __future__ import annotations
 
 import math
+import hashlib
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -215,9 +217,30 @@ def marginal_gain(
     selected_set = set(selected)
     if candidate in selected_set:
         return 0.0
+    if graph.out_degree(candidate) == 0:
+        return 0.0
     return cumulative_exposure(graph, weights, selected_set) - cumulative_exposure(
         graph, weights, selected_set | {candidate}
     )
+
+
+def object_fingerprint(graph, node):
+    payload = {"object": dict(graph.nodes[node]),
+               "parents": {parent: dict(graph.nodes[parent])
+                           for parent in sorted(graph.predecessors(node))}}
+    return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def certify_region(graph, region, certificates, *, audit_round, endpoint):
+    for node in region:
+        certificates[node] = {"sha256": object_fingerprint(graph, node),
+                              "audit_round": audit_round, "audit_endpoint": endpoint}
+
+
+def validate_certificates(graph, certificates):
+    for node, certificate in certificates.items():
+        if node not in graph or certificate["sha256"] != object_fingerprint(graph, node):
+            raise ValueError(f"Stale or missing certified object: {node}")
 
 
 def select_points(
@@ -229,8 +252,14 @@ def select_points(
     mandatory: Iterable[str] = (),
     trusted: Iterable[str] = (),
     trace: list[dict[str, Any]] | None = None,
+    strategy: str = "bra",
 ) -> list[str]:
-    """Eq. (12): recompute exact DAG gains after every greedy selection."""
+    """Eq. (12), identically for BRA and reuse.
+
+    Reuse changes only the supplied actual trusted set after passing audits.
+    Candidate scoring does not project whole-region certificates from future
+    verdicts. Strategies agree whenever they receive the same state.
+    """
     if not nx.is_directed_acyclic_graph(graph):
         raise ValueError("audit-point selection requires a DAG")
     candidate_set = set(candidates)
@@ -238,11 +267,15 @@ def select_points(
         raise ValueError("candidates must be distinct runtime object IDs in the DAG")
     required = set(mandatory)
     trusted_set = set(trusted)
+    if strategy not in ("bra", "bra_reuse"):
+        raise ValueError(f"unknown audit strategy: {strategy}")
     if not required <= candidate_set or len(required) > budget:
         raise ValueError("mandatory points must fit the candidate set and budget")
     if not trusted_set <= set(graph) or candidate_set & trusted_set:
         raise ValueError("trusted points must be existing non-candidates")
     selected = trusted_set | required
+    def objective(points):
+        return cumulative_exposure(graph, weights, points)
     order = {node: index for index, node in enumerate(nx.topological_sort(graph))}
     while len(selected - trusted_set) < min(budget, len(candidate_set)):
         remaining = candidate_set - selected
@@ -251,13 +284,40 @@ def select_points(
             remaining,
             key=lambda node: (gains[node], -order[node]),
         )
-        objective_before = cumulative_exposure(graph, weights, selected) if trace is not None else None
+        objective_before = objective(selected) if trace is not None else None
         selected.add(chosen)
         if trace is not None:
             trace.append({
                 "chosen": chosen,
                 "gains": {node: gains[node] for node in sorted(remaining, key=order.__getitem__)},
                 "objective_before": objective_before,
-                "objective_after": cumulative_exposure(graph, weights, selected),
+                "objective_after": objective(selected),
             })
     return sorted(selected - trusted_set, key=order.__getitem__)
+
+
+def next_audit_point(graph, *, candidates, remaining_budget, weights,
+                     mandatory=(), trusted=(), after=None, strategy="bra", trace=None):
+    """Replan with BRA after real verdicts, executing only the next point.
+
+    Reserve final checks and preserve causal audit order. A tentative BRA batch
+    is not a certificate: audit the returned point before updating trust.
+    """
+    if remaining_budget < 1:
+        raise ValueError("next audit requires a positive remaining budget")
+    order = {node: i for i, node in enumerate(nx.topological_sort(graph))}
+    trusted = set(trusted)
+    eligible = [node for node in candidates if node not in trusted
+                and (after is None or order[node] > order[after])]
+    steps = [] if trace is not None else None
+    planned = select_points(graph, candidates=eligible, budget=remaining_budget,
+                            weights=weights, mandatory=mandatory, trusted=trusted,
+                            strategy=strategy, trace=steps)
+    if not planned:
+        raise ValueError("no remaining causal audit candidate")
+    chosen = planned[0]
+    if trace is not None:
+        trace.append(dict(chosen=chosen, remaining_budget=remaining_budget,
+                          trusted_before=sorted(trusted), candidates=eligible,
+                          planned=planned, greedy_steps=steps))
+    return chosen

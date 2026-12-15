@@ -148,6 +148,7 @@ def create_model_client(config: dict[str, Any]) -> OpenAIChatCompletionClient:
         temperature=float(model_config.get("temperature", 0.2)),
         max_tokens=int(model_entry.get("max_tokens", model_config.get("max_tokens", 1024))),
         timeout=float(model_entry.get("timeout", model_config.get("timeout", 120))),
+        max_retries=int(model_entry.get("max_retries", 2)),
         model_info=dict(model_config.get("model_info", {})),
     )
 

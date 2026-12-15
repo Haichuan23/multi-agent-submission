@@ -12,6 +12,9 @@ implementation: [definitions, timing, and usage](docs/detection-delay.md).
 Whole-region certificate reuse (`bra_reuse`) in the reconstruction runner:
 [method, scope, and offline smoke configuration](docs/certificate-reuse.md).
 
+AWS Qwen3-32B comparison on the original and independent-branch BBH workflows:
+[frozen study protocol, controls, budgets, and launch commands](docs/bbh-branch-study.md).
+
 An independent, runnable reconstruction of the supplied paper's audit-budget ablation.
 It supports BBH and MultiAgentBench-Research, local Hugging Face models on GPU(s),
 OpenAI-compatible API endpoints, or a mixture with per-agent model routing.

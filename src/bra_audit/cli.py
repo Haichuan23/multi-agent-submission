@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import csv
 import fcntl
 import hashlib
@@ -8,12 +9,13 @@ import os
 from pathlib import Path
 import statistics
 import sys
+import threading
 import time
 import traceback
 import yaml
-from .backends import Router
-from .data import prepare, load, file_hash
-from .experiment import run_example
+from .backends import Router, Shared
+from .data import prepare, prepare_calibration, load, file_hash
+from .experiment import run_example, validate_condition
 
 
 def atomic_json(path, value):
@@ -49,6 +51,10 @@ def summarize(output):
                        total_k=statistics.mean(r['total_tokens'] for r in selected) / 1000,
                        work_k=statistics.mean(r['tokens']['work'] for r in selected) / 1000,
                        evaluation_k=statistics.mean(r['tokens']['evaluation'] for r in selected) / 1000,
+                       weighted_audit_k=statistics.mean(r.get('weighted_tokens', r['tokens'])['audit'] for r in selected) / 1000,
+                       weighted_total_k=statistics.mean(r.get('weighted_total', r['total_tokens']) for r in selected) / 1000,
+                       audit_calls=statistics.mean(r['audit_calls'] for r in selected),
+                       rollback_calls=statistics.mean(r['rollback_calls'] for r in selected),
                        estimated_usage=any(v['estimated'] for r in selected for v in r['ledger']))
             result.append(row)
     atomic_json(output / 'summary.json', result)
@@ -68,6 +74,10 @@ def run(args):
         raise ValueError('Condition names must be unique')
     if len(set(cfg['experiment']['seeds'])) != len(cfg['experiment']['seeds']):
         raise ValueError('Seeds must be unique')
+    for condition in cfg['conditions']:
+        validate_condition(cfg, condition)
+    if args.workers > 1 and any(s['backend'] == 'hf' for s in cfg['models'].values()):
+        raise ValueError('--workers > 1 needs API/mock backends; local HF generation is serialized')
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     lock = (output / '.lock').open('a')
@@ -114,42 +124,56 @@ def run(args):
     (output / 'examples').mkdir(exist_ok=True)
     (output / 'failures').mkdir(exist_ok=True)
     (output / 'traces').mkdir(exist_ok=True)
-    router = Router(cfg, output / 'cache')
-    failures = 0
+    # A shared cache (e.g. a finished run's) reuses identical logical calls, keeping worker
+    # outputs paired across runs. It is an execution detail, not part of the fingerprint.
+    cache = Path(args.cache).resolve() if args.cache else output / 'cache'
+    shared = Shared()
+    tasks = []
+    # Example-major order: concurrent conditions of one example share identical calls in flight.
     for bench, examples in datasets.items():
-        for condition in cfg['conditions']:
-            for seed in cfg['experiment']['seeds']:
-                for example in examples:
+        for seed in cfg['experiment']['seeds']:
+            for example in examples:
+                for condition in cfg['conditions']:
                     key = hashlib.sha256(f"{bench}:{condition['name']}:{seed}:{example['id']}".encode()).hexdigest()[:24]
-                    destination = output / 'examples' / f'{key}.json'
-                    if destination.exists():
-                        continue
-                    router.call_index = 0
-                    router.ledger = []
-                    router.events = []
-                    started = time.monotonic()
-                    print(f"RUN {bench} {condition['name']} seed={seed} id={example['id']}", flush=True)
-                    try:
-                        result = run_example(example, cfg, condition, seed, router, root)
-                        result['wall_seconds'] = time.monotonic() - started
-                        atomic_json(output / 'traces' / f'{key}.json', router.events)
-                        atomic_json(destination, result)
-                        (output / 'failures' / f'{key}.json').unlink(missing_ok=True)
-                    except Exception as exc:
-                        failures += 1
-                        atomic_json(output / 'traces' / f'{key}.json', router.events)
-                        atomic_json(output / 'failures' / f'{key}.json',
-                                    dict(benchmark=bench, condition=condition['name'], seed=seed,
-                                         id=example['id'], error=str(exc), traceback=traceback.format_exc(),
-                                         ledger=router.ledger))
-                        print(f'FAILED {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
-                        if not args.keep_going:
-                            summarize(output)
-                            raise
+                    if not (output / 'examples' / f'{key}.json').exists():
+                        tasks.append((bench, condition, seed, example, key))
+    print(f'{len(tasks)} pending example runs, {args.workers} workers', flush=True)
+    failures = []
+    stop = threading.Event()
+
+    def execute(task):
+        bench, condition, seed, example, key = task
+        if stop.is_set():
+            return
+        router = Router(cfg, cache, shared)
+        started = time.monotonic()
+        print(f"RUN {bench} {condition['name']} seed={seed} id={example['id']}", flush=True)
+        try:
+            result = run_example(example, cfg, condition, seed, router, root)
+            result['wall_seconds'] = time.monotonic() - started
+            atomic_json(output / 'traces' / f'{key}.json', router.events)
+            atomic_json(output / 'examples' / f'{key}.json', result)
+            (output / 'failures' / f'{key}.json').unlink(missing_ok=True)
+        except Exception as exc:
+            failures.append(exc)
+            atomic_json(output / 'traces' / f'{key}.json', router.events)
+            atomic_json(output / 'failures' / f'{key}.json',
+                        dict(benchmark=bench, condition=condition['name'], seed=seed,
+                             id=example['id'], error=str(exc), traceback=traceback.format_exc(),
+                             ledger=router.ledger))
+            print(f'FAILED {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+            if not args.keep_going:
+                stop.set()
+
+    with ThreadPoolExecutor(max(1, args.workers)) as pool:
+        list(pool.map(execute, tasks))
+    if failures and not args.keep_going:
+        summarize(output)
+        raise failures[0]
     summarize(output)
     lock.close()
     if failures:
-        raise SystemExit(f'{failures} examples failed; inspect failures/. Rerun to retry.')
+        raise SystemExit(f'{len(failures)} examples failed; inspect failures/. Rerun to retry.')
 
 
 def main():
@@ -158,6 +182,10 @@ def main():
     p = sub.add_parser('prepare-data')
     p.add_argument('--root', default='.')
     p.add_argument('--seed', type=int, default=42)
+    p = sub.add_parser('prepare-calibration')
+    p.add_argument('--root', default='.')
+    p.add_argument('--seed', type=int, default=42)
+    p.add_argument('--size', type=int, default=50)
     p = sub.add_parser('run')
     p.add_argument('--root', default='.')
     p.add_argument('--config', default='configs/smoke.yaml')
@@ -165,6 +193,8 @@ def main():
     p.add_argument('--benchmark', choices=['all', 'bbh', 'research'], default='all')
     p.add_argument('--limit', type=int, default=1, help='Examples per benchmark; 0 means all (explicit full run)')
     p.add_argument('--keep-going', action='store_true')
+    p.add_argument('--workers', type=int, default=1, help='Concurrent example runs (API/mock backends)')
+    p.add_argument('--cache', help='Model-call cache directory (default: <output>/cache)')
     p = sub.add_parser('summarize')
     p.add_argument('output')
     p = sub.add_parser('download-models')
@@ -172,6 +202,8 @@ def main():
     args = parser.parse_args()
     if args.command == 'prepare-data':
         print(json.dumps(prepare(args.root, args.seed), indent=2))
+    elif args.command == 'prepare-calibration':
+        print(json.dumps(prepare_calibration(args.root, args.seed, args.size), indent=2))
     elif args.command == 'summarize':
         summarize(args.output)
     elif args.command == 'download-models':

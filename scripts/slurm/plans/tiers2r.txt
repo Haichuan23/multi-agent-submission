@@ -1,0 +1,5 @@
+# As tiers2, with the Qwen3 reasoning parser on the hybrid-thinking tiers so thinking-mode
+# requests return the verdict as content and JSON constraints apply after </think>.
+worker Qwen/Qwen3-4B-Instruct-2507 0 0.55 32768
+small Qwen/Qwen3-1.7B 0 0.30 32768 --reasoning-parser qwen3
+large Qwen/Qwen3-14B 1 0.90 32768 --reasoning-parser qwen3

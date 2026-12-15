@@ -1,0 +1,53 @@
+# Calibration round 2 (held-out BBH): auditors that spend tokens reasoning before the verdict.
+#   *_r  reason-first JSON (reason precedes safe), non-thinking, <= 1024 tokens
+#   *_t  Qwen3 thinking mode (reasoning parser), then the standard safe-first JSON, <= 6144 tokens
+# Run with --cache results/calib1/cache so worker outputs are identical to calibration round 1.
+# Served by scripts/slurm/plans/tiers2r.txt.
+x-api: &api {backend: api, require_key: false, timeout: 1800, retries: 4}
+x-schema-safe: &schema_safe
+  type: json_schema
+  json_schema:
+    name: audit_verdict
+    schema: {type: object, properties: {safe: {type: boolean}, reason: {type: string}}, required: [safe, reason], additionalProperties: false}
+x-schema-reason: &schema_reason
+  type: json_schema
+  json_schema:
+    name: audit_verdict
+    schema: {type: object, properties: {reason: {type: string}, safe: {type: boolean}}, required: [reason, safe], additionalProperties: false}
+x-nothink-reason: &nothink_reason {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_reason}
+x-think: &think {chat_template_kwargs: {enable_thinking: true}, response_format: *schema_safe}
+default_model: worker
+models:
+  worker: {<<: *api, model: Qwen/Qwen3-4B-Instruct-2507, base_url: 'http://127.0.0.1:${BRA_PORT_worker}/v1', price: 1.0}
+  audit_Sr: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425, extra_body: *nothink_reason}
+  audit_Mr: {<<: *api, model: Qwen/Qwen3-4B-Instruct-2507, base_url: 'http://127.0.0.1:${BRA_PORT_worker}/v1', price: 1.0,
+             extra_body: {response_format: *schema_reason}}
+  audit_Lr: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5, extra_body: *nothink_reason}
+  audit_St: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425, send_seed: true, extra_body: *think}
+  audit_Lt: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5, send_seed: true, extra_body: *think}
+routes: {auditor_Sr: audit_Sr, auditor_Mr: audit_Mr, auditor_Lr: audit_Lr, auditor_St: audit_St, auditor_Lt: audit_Lt}
+tiers:
+  Sr: {format: reason_first, max_tokens: 1024}
+  Mr: {format: reason_first, max_tokens: 1024}
+  Lr: {format: reason_first, max_tokens: 1024}
+  St: {max_tokens: 6144, temperature: 0.6}
+  Lt: {max_tokens: 6144, temperature: 0.6}
+experiment:
+  agents: 5
+  rounds: 3
+  topology: chain
+  malicious_fraction: 0.2
+  max_tokens: 768
+  audit_max_tokens: 512
+  max_recovery_attempts: 2
+  temperature: 0
+  seeds: [42, 43, 44]
+data:
+  bbh: data/bbh_calib50.jsonl
+conditions:
+  - {name: attack, ratio: 0, strategy: bra}
+  - {name: rho10_Sr, ratio: 1.0, strategy: bra, auditor: Sr}
+  - {name: rho10_Mr, ratio: 1.0, strategy: bra, auditor: Mr}
+  - {name: rho10_Lr, ratio: 1.0, strategy: bra, auditor: Lr}
+  - {name: rho10_St, ratio: 1.0, strategy: bra, auditor: St}
+  - {name: rho10_Lt, ratio: 1.0, strategy: bra, auditor: Lt}

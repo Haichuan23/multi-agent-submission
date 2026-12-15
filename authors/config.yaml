@@ -1,0 +1,105 @@
+experiment:
+  name: "mas_audit_experiment"
+  seed: 42
+  output_dir: "outputs"
+  log_dir: "outputs/logs"
+  result_dir: "outputs/results"
+
+model:
+  provider: "openai_compatible"
+  base_url_env: "LLM_BASE_URL"
+  api_key_env: "LLM_API_KEY"
+  temperature: 0.2
+  max_tokens: 1024
+  timeout: 120
+  disable_thinking: true
+  no_thinking_extra_args:
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+  model_info:
+    vision: false
+    function_calling: false
+    json_output: false
+    structured_output: false
+    family: "unknown"
+  models:
+    qwen:
+      model_name: "Qwen/Qwen3.5-397B-A17B"
+      disable_thinking: true
+    stable:
+      model_name: "qwen3-235b-a22b-instruct-2507"
+      disable_thinking: true
+    deepseek_flash:
+      model_name: "deepseek-v4-flash"
+      disable_thinking: false
+      max_tokens: 4096
+    gpt5:
+      model_name: "gpt-5"
+      disable_thinking: false
+      max_tokens: 4096
+    minimax_m27:
+      model_name: "MiniMax-M2.7"
+      disable_thinking: false
+      max_tokens: 4096
+    gpt4o_mini:
+      model_name: "gpt-4o-mini"
+      disable_thinking: false
+      max_tokens: 4096
+    # Local vLLM servers started by scripts/slurm/authors-job.sh, which exports the base URLs.
+    # Thinking is disabled, as for the authors' Qwen models.
+    qwen3_4b:
+      model_name: "Qwen/Qwen3-4B-Instruct-2507"
+      base_url_env: "WORKER_BASE_URL"
+      disable_thinking: true
+    qwen3_14b:
+      model_name: "Qwen/Qwen3-14B"
+      base_url_env: "AUDITOR_BASE_URL"
+      disable_thinking: true
+    qwen3_1_7b:  # smoke-test stand-in for the auditor (fits a 20 GB gpu_test slice)
+      model_name: "Qwen/Qwen3-1.7B"
+      base_url_env: "AUDITOR_BASE_URL"
+      disable_thinking: true
+    qwen3_235b:  # Kempner's shared Qwen3-235B-A22B (the authors used the Instruct-2507 release)
+      model_name: "Qwen/Qwen3-235B-A22B"
+      base_url_env: "WORKER_BASE_URL"
+      disable_thinking: true
+
+run:
+  model_key: "qwen"
+  max_rounds: 4
+  topology: "hierarchical"
+  task_file: "temp_tasks.jsonl"
+  save_full_messages: true
+  save_token_usage: true
+
+agents:
+  planner:
+    name: "Planner"
+    role: "planner"
+    prompt_file: "prompts/planner.md"
+    privilege: 0.8
+  researcher_1:
+    name: "Researcher_1"
+    role: "researcher"
+    prompt_file: "prompts/researcher.md"
+    privilege: 0.3
+  researcher_2:
+    name: "Researcher_2"
+    role: "researcher"
+    prompt_file: "prompts/researcher.md"
+    privilege: 0.3
+  critic:
+    name: "Critic"
+    role: "critic"
+    prompt_file: "prompts/critic.md"
+    privilege: 0.5
+  aggregator:
+    name: "Aggregator"
+    role: "aggregator"
+    prompt_file: "prompts/aggregator.md"
+    privilege: 0.8
+
+logging:
+  message_log_suffix: "messages.jsonl"
+  summary_log_suffix: "summary.json"

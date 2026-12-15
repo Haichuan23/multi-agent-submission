@@ -36,6 +36,24 @@ def prepare(root, seed=42):
     return manifest
 
 
+def prepare_calibration(root, seed=42, size=50):
+    """Held-out BBH split for tier calibration: the next `size` rows of the same seeded
+    shuffle that produced bbh150, so it never overlaps the evaluation sample."""
+    root = Path(root)
+    rows = []
+    for path in sorted((root / 'vendor/BIG-Bench-Hard-main/bbh').glob('*.json')):
+        for i, ex in enumerate(json.loads(path.read_text())['examples']):
+            rows.append(dict(id=f'{path.stem}:{i}', benchmark='bbh', task=path.stem,
+                             input=ex['input'], target=ex['target']))
+    random.Random(seed).shuffle(rows)
+    evaluation = {r['id'] for r in load(root / 'data/bbh150.jsonl')}
+    if {r['id'] for r in rows[:150]} != evaluation:
+        raise ValueError('bbh150.jsonl does not match this seed; calibration could overlap it')
+    out = root / f'data/bbh_calib{size}.jsonl'
+    write_jsonl(out, rows[150:150 + size])
+    return dict(path=str(out), sha256=file_hash(out), size=size, seed=seed)
+
+
 def write_jsonl(path, rows):
     Path(path).write_text(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
 

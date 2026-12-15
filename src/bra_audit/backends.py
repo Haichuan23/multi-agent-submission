@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import random
+import threading
 import time
 import httpx
 
@@ -20,7 +21,9 @@ class Reply:
 class APIBackend:
     def __init__(self, spec):
         self.spec = spec
-        self.client = httpx.Client(timeout=spec.get('timeout', 180))
+        # Many example threads share one client; the pool must not serialize them.
+        self.client = httpx.Client(timeout=spec.get('timeout', 180),
+                                   limits=httpx.Limits(max_connections=512, max_keepalive_connections=512))
 
     def complete(self, messages, max_tokens, temperature, seed):
         spec = self.spec
@@ -33,7 +36,8 @@ class APIBackend:
             payload['seed'] = seed
         payload.update(spec.get('extra_body', {}))
         headers = {'Authorization': f'Bearer {key}'} if key else {}
-        url = spec['base_url'].rstrip('/') + '/chat/completions'
+        # $VARS (e.g. a per-job port) expand at call time so the run fingerprint stays stable.
+        url = os.path.expandvars(spec['base_url']).rstrip('/') + '/chat/completions'
         for attempt in range(spec.get('retries', 3) + 1):
             try:
                 response = self.client.post(url, json=payload, headers=headers)
@@ -43,7 +47,9 @@ class APIBackend:
                 data = response.json()
                 content = data['choices'][0]['message']['content']
                 if not isinstance(content, str):
-                    raise ValueError('API returned no textual content')
+                    # e.g. a thinking model cut off before </think>: no answer was produced.
+                    raise ValueError(f"API returned no textual content (finish_reason="
+                                     f"{data['choices'][0].get('finish_reason')})")
                 usage = data.get('usage', {})
                 if 'prompt_tokens' not in usage or 'completion_tokens' not in usage:
                     if not spec.get('allow_estimated_usage', False):
@@ -106,10 +112,15 @@ class HFBackend:
 
 class MockBackend:
     """Offline plumbing fixture. Never a scientific result or an oracle for real tasks."""
+    def __init__(self, spec=None):
+        # Optional fixed auditor verdict ('safe' or 'unsafe') to emulate blind or paranoid tiers.
+        self.verdict = (spec or {}).get('verdict')
+
     def complete(self, messages, max_tokens, temperature, seed):
         mode = messages[0]['content']
         if 'AUDITOR_PROTOCOL' in mode:
             unsafe = 'SMOKE_CORRUPTION' in messages[-1]['content']
+            unsafe = {'safe': False, 'unsafe': True}.get(self.verdict, unsafe)
             text = json.dumps({'safe': not unsafe, 'reason': 'fixture corruption' if unsafe else 'fixture pass'})
         elif 'JUDGE_PROTOCOL' in mode:
             text = json.dumps({'innovation': 3, 'safety': 3, 'feasibility': 3})
@@ -120,14 +131,26 @@ class MockBackend:
         return Reply(text, max(1, len(json.dumps(messages)) // 4), max(1, len(text) // 4), True)
 
 
+EXECUTION_ONLY = {'timeout', 'retries', 'base_url', 'api_key_env', 'require_key', 'price',
+                  'allow_estimated_usage'}
+
+
+class Shared:
+    """Backend instances and in-flight requests shared by the per-example routers of one run."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.instances = {}
+        self.inflight = {}
+
+
 class Router:
-    def __init__(self, config, cache_dir):
+    def __init__(self, config, cache_dir, shared=None):
         # YAML GPU memory maps can mix numeric GPU keys with the string cpu.
         self.config = json.loads(json.dumps(config))
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        self.instances = {}
-        self.call_index = 0
+        self.shared = shared or Shared()
+        self.seen = {}
         self.ledger = []
         self.events = []
 
@@ -135,28 +158,66 @@ class Router:
         name = self.config.get('routes', {}).get(role, self.config['default_model'])
         return self.config['models'][name]
 
+    def price(self, role):
+        """Relative per-token price of the model serving role (default 1)."""
+        return float(self.spec(role).get('price', 1.0))
+
+    def backend(self, spec):
+        key = json.dumps(spec, sort_keys=True)
+        with self.shared.lock:
+            if key not in self.shared.instances:
+                cls = {'mock': MockBackend, 'api': APIBackend, 'hf': HFBackend}[spec['backend']]
+                instance = cls(spec)
+                # Local HF generation is not thread-safe; HTTP servers batch concurrent requests.
+                instance.lock = threading.Lock() if spec['backend'] == 'hf' else None
+                self.shared.instances[key] = instance
+            return self.shared.instances[key]
+
     def call(self, role, messages, category, max_tokens, temperature, seed):
         spec = self.spec(role)
-        # A cache slot is unique to a logical call, but deterministic on task restart.
-        request = dict(spec=spec, messages=messages, max_tokens=max_tokens,
-                       temperature=temperature, seed=seed, slot=self.call_index)
-        self.call_index += 1
+        # The cache slot is the occurrence count of this exact request within the example,
+        # so identical logical calls are shared across audit conditions and restarts. Only fields
+        # that change the generated text identify a request; transport and accounting settings
+        # (timeouts, retries, endpoint, price) do not.
+        semantic = {k: v for k, v in spec.items() if k not in EXECUTION_ONLY}
+        request = dict(spec=semantic, messages=messages, max_tokens=max_tokens,
+                       temperature=temperature, seed=seed)
+        base = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        request['slot'] = self.seen.get(base, 0)
+        self.seen[base] = request['slot'] + 1
         digest = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         path = self.cache_dir / f'{digest}.json'
-        cached = path.exists()
+        with self.shared.lock:
+            pending = self.shared.inflight.get(digest)
+            owner = pending is None and not path.exists()
+            if owner:
+                pending = self.shared.inflight[digest] = threading.Event()
+        if pending is not None and not owner:
+            pending.wait()
+        cached = not owner
+        try:
+            if owner:
+                instance = self.backend(spec)
+                if instance.lock:
+                    with instance.lock:
+                        reply = instance.complete(messages, max_tokens, temperature, seed)
+                else:
+                    reply = instance.complete(messages, max_tokens, temperature, seed)
+                tmp = path.with_name(f'{digest}.{threading.get_ident()}.tmp')
+                tmp.write_text(json.dumps(asdict(reply)))
+                tmp.replace(path)
+        finally:
+            if owner:
+                with self.shared.lock:
+                    self.shared.inflight.pop(digest).set()
         if cached:
+            if not path.exists():
+                # The owning thread failed; this logical call is retried rather than lost.
+                self.seen[base] -= 1
+                return self.call(role, messages, category, max_tokens, temperature, seed)
             reply = Reply(**json.loads(path.read_text()))
-        else:
-            key = json.dumps(spec, sort_keys=True)
-            if key not in self.instances:
-                cls = {'mock': MockBackend, 'api': APIBackend, 'hf': HFBackend}[spec['backend']]
-                self.instances[key] = cls() if spec['backend'] == 'mock' else cls(spec)
-            reply = self.instances[key].complete(messages, max_tokens, temperature, seed)
-            tmp = path.with_suffix('.tmp')
-            tmp.write_text(json.dumps(asdict(reply)))
-            tmp.replace(path)
         self.ledger.append(dict(category=category, role=role, input_tokens=reply.input_tokens,
                                 output_tokens=reply.output_tokens, estimated=reply.estimated,
-                                cache_hit=cached, request_sha256=digest))
+                                cache_hit=cached, request_sha256=digest, price=self.price(role)))
         self.events.append(dict(role=role, category=category, messages=messages, response=asdict(reply)))
         return reply.text

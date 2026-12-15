@@ -1,0 +1,19 @@
+default_model: fixture
+models:
+  fixture: {backend: mock, model: offline-fixture}
+experiment:
+  agents: 5
+  rounds: 2
+  topology: layered
+  malicious_fraction: 0.2
+  max_tokens: 64
+  audit_max_tokens: 64
+  max_recovery_attempts: 2
+  temperature: 0
+  seeds: [42]
+data:
+  bbh: data/smoke_bbh.jsonl
+  research: data/smoke_research.jsonl
+conditions:
+  - {name: rho04_bra, ratio: 0.4, strategy: bra}
+  - {name: rho04_reuse, ratio: 0.4, strategy: bra_reuse}

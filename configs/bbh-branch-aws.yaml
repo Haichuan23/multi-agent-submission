@@ -1,0 +1,25 @@
+# Dedicated finite study. Credentials are loaded only from the environment.
+model:
+  provider: openai_compatible
+  base_url: https://bedrock-mantle.us-east-2.api.aws/v1
+  api_key_env: AWS_BEARER_TOKEN_BEDROCK
+  temperature: 0.2
+  max_tokens: 1024
+  timeout: 180
+  disable_thinking: true
+  no_thinking_extra_args:
+    extra_body:
+      chat_template_kwargs:
+        enable_thinking: false
+  model_info:
+    vision: false
+    function_calling: false
+    json_output: false
+    structured_output: false
+    family: unknown
+  models:
+    aws_qwen32:
+      model_name: qwen.qwen3-32b
+      max_retries: 0
+run:
+  model_key: aws_qwen32

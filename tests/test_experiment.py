@@ -89,3 +89,33 @@ def test_recovered_final_region_has_no_fixture_corruption(tmp_path):
         result = run_example(example(), cfg, condition, 42, Router(cfg, tmp_path/condition['name']), ROOT)
         assert 'SMOKE_CORRUPTION' not in result['final']
         assert result['audit_log'][-1]['verdict']['safe'] is True
+
+
+def test_reuse_certifies_entire_region_and_versions(tmp_path):
+    cfg = config()
+    cfg['experiment']['malicious_fraction'] = 0
+    condition = dict(name='reuse', ratio=.4, strategy='bra_reuse')
+    router = Router(cfg, tmp_path)
+    result = run_example(example(), cfg, condition, 42, router, ROOT)
+    verified = set()
+    for entry in result['audit_log']:
+        if 'verdict' in entry:
+            assert entry['verdict']['safe']
+            assert set(entry['certified']) == set(entry['region'])
+            assert not (verified & set(entry['region']))
+            verified.update(entry['certified'])
+    assert set(result['certificates']) == verified
+    assert any(node.startswith('r002:') for node in verified)
+    assert all(len(c['sha256']) == 64 for c in result['certificates'].values())
+    assert result['audit_calls'] == sum(x.get('budget', 0) for x in result['audit_log'])
+
+
+def test_reuse_rejection_does_not_certify_until_recovery(tmp_path):
+    cfg = config()
+    condition = dict(name='reuse', ratio=.4, strategy='bra_reuse')
+    result = run_example(example(), cfg, condition, 42, Router(cfg, tmp_path), ROOT)
+    assert result['rollback_calls'] > 0
+    for entry in result['audit_log']:
+        if 'verdict' in entry and not entry['verdict']['safe']:
+            assert 'certified' not in entry
+    assert 'SMOKE_CORRUPTION' not in result['final']

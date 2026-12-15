@@ -1,0 +1,10 @@
+# authors/requirements.txt, with autogen pinned (the code ships unpinned).
+autogen-agentchat==0.7.5
+autogen-ext[openai]==0.7.5
+openai==1.109.1  # last 1.x release, contemporaneous with autogen 0.7.5
+pyyaml
+python-dotenv
+tiktoken
+networkx
+pandas
+pyarrow

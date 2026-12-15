@@ -1,0 +1,5 @@
+# Two 80 GB GPUs in Default compute mode: worker/M + S share GPU 0, L alone on GPU 1.
+# Use plans/tiers.txt (one model per GPU) on exclusive-process nodes.
+worker Qwen/Qwen3-4B-Instruct-2507 0 0.55 32768
+small Qwen/Qwen3-1.7B 0 0.30 32768
+large Qwen/Qwen3-14B 1 0.90 32768

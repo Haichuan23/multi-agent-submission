@@ -1,0 +1,8 @@
+autogen-agentchat
+autogen-ext[openai]
+pyyaml
+python-dotenv
+tiktoken
+networkx
+pandas
+pyarrow

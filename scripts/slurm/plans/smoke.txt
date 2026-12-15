@@ -1,0 +1,3 @@
+# gpu_test MIG slice (20 GB): two tiny servers on one device.
+small Qwen/Qwen3-0.6B 0 0.30 16384
+large Qwen/Qwen3-1.7B 0 0.40 16384

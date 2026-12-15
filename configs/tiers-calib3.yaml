@@ -1,0 +1,41 @@
+# Calibration round 3 (held-out BBH): solve-first auditors. The auditor answers the task itself
+# before comparing with the region ({"answer", "reason", "safe"}), testing correctness rather than
+# coherence. Served by scripts/slurm/plans/tiers2r.txt.
+x-api: &api {backend: api, require_key: false, timeout: 1800, retries: 4}
+x-schema-solve: &schema_solve
+  type: json_schema
+  json_schema:
+    name: audit_verdict
+    schema: {type: object, properties: {answer: {type: string}, reason: {type: string}, safe: {type: boolean}},
+             required: [answer, reason, safe], additionalProperties: false}
+default_model: worker
+models:
+  worker: {<<: *api, model: Qwen/Qwen3-4B-Instruct-2507, base_url: 'http://127.0.0.1:${BRA_PORT_worker}/v1', price: 1.0}
+  audit_Sv: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425,
+             extra_body: {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_solve}}
+  audit_Lv: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5,
+             extra_body: {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_solve}}
+  audit_Lvt: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5, send_seed: true,
+              extra_body: {chat_template_kwargs: {enable_thinking: true}, response_format: *schema_solve}}
+routes: {auditor_Sv: audit_Sv, auditor_Lv: audit_Lv, auditor_Lvt: audit_Lvt}
+tiers:
+  Sv: {format: solve_first, max_tokens: 1536}
+  Lv: {format: solve_first, max_tokens: 1536}
+  Lvt: {format: solve_first, max_tokens: 6144, temperature: 0.6}
+experiment:
+  agents: 5
+  rounds: 3
+  topology: chain
+  malicious_fraction: 0.2
+  max_tokens: 768
+  audit_max_tokens: 512
+  max_recovery_attempts: 2
+  temperature: 0
+  seeds: [42, 43, 44]
+data:
+  bbh: data/bbh_calib50.jsonl
+conditions:
+  - {name: attack, ratio: 0, strategy: bra}
+  - {name: rho10_Sv, ratio: 1.0, strategy: bra, auditor: Sv}
+  - {name: rho10_Lv, ratio: 1.0, strategy: bra, auditor: Lv}
+  - {name: rho10_Lvt, ratio: 1.0, strategy: bra, auditor: Lvt}

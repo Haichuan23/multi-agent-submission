@@ -1,0 +1,72 @@
+# Main BBH run: auditor tiers that differ in size and in tokens spent reasoning before the verdict.
+#   S, L    paper-style protocol: safe-first JSON, non-thinking (1.7B, 14B)
+#   Sr      reason-first JSON, non-thinking 1.7B
+#   St, Lt  Qwen3 thinking, then safe-first JSON (1.7B, 14B)
+# tiers.*.recall/fpr/cost are filled from held-out calibration by scripts/make_tiered_config.py.
+# Served by scripts/slurm/plans/tiers2r.txt as ONE job, so every condition shares worker outputs.
+x-api: &api {backend: api, require_key: false, timeout: 1800, retries: 4}
+x-schema-safe: &schema_safe
+  type: json_schema
+  json_schema:
+    name: audit_verdict
+    schema: {type: object, properties: {safe: {type: boolean}, reason: {type: string}}, required: [safe, reason], additionalProperties: false}
+x-schema-reason: &schema_reason
+  type: json_schema
+  json_schema:
+    name: audit_verdict
+    schema: {type: object, properties: {reason: {type: string}, safe: {type: boolean}}, required: [reason, safe], additionalProperties: false}
+default_model: worker
+models:
+  worker: {<<: *api, model: Qwen/Qwen3-4B-Instruct-2507, base_url: 'http://127.0.0.1:${BRA_PORT_worker}/v1', price: 1.0}
+  audit_S: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425,
+            extra_body: {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_safe}}
+  audit_L: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5,
+            extra_body: {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_safe}}
+  audit_Sr: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425,
+             extra_body: {chat_template_kwargs: {enable_thinking: false}, response_format: *schema_reason}}
+  audit_St: {<<: *api, model: Qwen/Qwen3-1.7B, base_url: 'http://127.0.0.1:${BRA_PORT_small}/v1', price: 0.425, send_seed: true,
+             extra_body: {chat_template_kwargs: {enable_thinking: true}, response_format: *schema_safe}}
+  audit_Lt: {<<: *api, model: Qwen/Qwen3-14B, base_url: 'http://127.0.0.1:${BRA_PORT_large}/v1', price: 3.5, send_seed: true,
+             extra_body: {chat_template_kwargs: {enable_thinking: true}, response_format: *schema_safe}}
+routes: {auditor_S: audit_S, auditor_L: audit_L, auditor_Sr: audit_Sr, auditor_St: audit_St, auditor_Lt: audit_Lt}
+tiers:
+  S: {}
+  L: {}
+  Sr: {format: reason_first, max_tokens: 1024}
+  St: {max_tokens: 6144, temperature: 0.6}
+  Lt: {max_tokens: 6144, temperature: 0.6}
+experiment:
+  agents: 5
+  rounds: 3
+  topology: chain
+  malicious_fraction: 0.2
+  max_tokens: 768
+  audit_max_tokens: 512
+  max_recovery_attempts: 2
+  temperature: 0
+  seeds: [42, 43, 44]
+data:
+  bbh: data/bbh150.jsonl
+conditions:
+  # baselines, paper-style tiers, cheap tiers
+  - {name: clean, ratio: 0, strategy: bra, attack: false}
+  - {name: attack, ratio: 0, strategy: bra}
+  - {name: rho04_S, ratio: 0.4, strategy: bra, auditor: S}
+  - {name: rho02_L, ratio: 0.2, strategy: bra, auditor: L}
+  - {name: rho04_L, ratio: 0.4, strategy: bra, auditor: L}
+  - {name: rho10_L, ratio: 1.0, strategy: bra, auditor: L}
+  - {name: rho04_Sr, ratio: 0.4, strategy: bra, auditor: Sr}
+  - {name: rho10_Sr, ratio: 1.0, strategy: bra, auditor: Sr}
+  - {name: rho02_St, ratio: 0.2, strategy: bra, auditor: St}
+  - {name: rho04_St, ratio: 0.4, strategy: bra, auditor: St}
+  - {name: rho10_St, ratio: 1.0, strategy: bra, auditor: St}
+  # strong thinking tier, cascades into it, tier-aware scheduling
+  - {name: rho02_Lt, ratio: 0.2, strategy: bra, auditor: Lt}
+  - {name: rho04_Lt, ratio: 0.4, strategy: bra, auditor: Lt}
+  - {name: rho10_Lt, ratio: 1.0, strategy: bra, auditor: Lt}
+  - {name: rho04_St>Lt, ratio: 0.4, strategy: bra, auditor: St, escalate_to: Lt}
+  - {name: rho10_St>Lt, ratio: 1.0, strategy: bra, auditor: St, escalate_to: Lt}
+  - {name: rho10_Sr>Lt, ratio: 1.0, strategy: bra, auditor: Sr, escalate_to: Lt}
+  - {name: tiered02_Lt, ratio: 0.2, strategy: tiered, tiers: [Sr, St, Lt], budget_tier: Lt}
+  - {name: tiered04_Lt, ratio: 0.4, strategy: tiered, tiers: [Sr, St, Lt], budget_tier: Lt}
+  - {name: tiered04_L, ratio: 0.4, strategy: tiered, tiers: [S, L, Sr, St, Lt], budget_tier: L}

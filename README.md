@@ -1,4 +1,32 @@
-# BRA-Audit — Table 5 experiment environment
+# System Class Project: Multi-Agent Safety
+
+This is the codebase for our system class project on budgeted runtime auditing of LLM multi-agent systems.
+
+## Quick start
+
+Our main BBH experiments use **Qwen3-32B via AWS Bedrock** (`qwen.qwen3-32b`, US East (Ohio), thinking disabled) for agent generation, auditing, and recovery.
+
+From the repository root, install the dependencies and run a small AWS experiment:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r scripts/authors-requirements.txt
+export STUDY_PYTHON="$PWD/.venv/bin/python"
+read -rs -p 'AWS Bedrock API key: ' AWS_BEARER_TOKEN_BEDROCK; export AWS_BEARER_TOKEN_BEDROCK; echo
+python scripts/prepare-bbh-branch-study.py --output results/quickstart --limit 1 --seeds 42
+bash scripts/run-bbh-branch-aws.sh results/quickstart
+```
+
+AWS inference incurs API charges; no local GPU is required. See the [BBH experiment protocol](docs/bbh-branch-study.md) and [three-round study](docs/bbh-three-round-full-study.md) for the full experiments. The three-round preparation also requires saved earlier-run artifacts, which are not tracked in Git.
+
+## Agent credit extension
+
+The [`agent-credit` branch](https://github.com/Haichuan23/multi-agent-submission/tree/agent-credit) contains our agent-credit extension and its own [setup and experiment instructions](https://github.com/Haichuan23/multi-agent-submission/blob/agent-credit/README.md).
+
+---
+
+## Reference implementation and earlier experiments
 
 > **To compare with the paper, use `authors/`.** It holds the paper authors' own code, run with
 > our models (4B agents with a 14B auditor, or Qwen3-235B as in the paper). See

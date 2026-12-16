@@ -249,3 +249,160 @@ with BRA. Three tasks failed because the auditor returned no JSON verdict; those
 - **Control:** random quarantine was not better on accuracy (39 against 32, p = 0.48). It did
   block some attacks (39 against 16), on the rounds where it happened to replace the attacker.
 - 90% of credit quarantines hit the true attacker.
+
+## Follow-up runs for the paper section
+
+Five follow-ups on the exact full-scale setup (same models, injection attacker, auditor, credit
+settings; 150 tasks × 10 seeds, paired by (seed, task)):
+
+| config | conditions | question |
+|---|---|---|
+| `credit-local-ext.yaml` | `clean_rho02_bra`, `clean_rho02_bra_credit_quarantine` | False-alarm cost with no attacker (success criterion 4) |
+| | `rho02_bra_credit` | Ablation: credit scheduling and forced audits without quarantine |
+| | `rho04_bra`, `rho04_bra_credit_quarantine` | Larger audit budget |
+| `credit-local-sleeper.yaml` | `attack_noaudit`, `rho02_bra`, `rho02_bra_credit_quarantine` | Attacker honest for the first 5 tasks of each episode, then defects |
+| `credit-local-intermittent.yaml` | same | Attacker active on 50% of its turns |
+
+Each runs into its own output directory (`credit-ext`, `credit-sleeper`, `credit-intermittent`),
+because the manifest fingerprint includes the condition list. Each directory's `cache/` links to
+`results/credit-full/cache`, so any call identical to an earlier one replays; the code is the same
+commit as the full run (source hash `08fa10eada53`).
+
+```
+for d in credit-ext credit-sleeper credit-intermittent; do
+  mkdir -p results/$d && ln -sfn ../credit-full/cache results/$d/cache; done
+BRA_ENV=~/envs/bra-credit ACCOUNT=tambe_lab PARTITION=gpu RESULTS=$PWD/results \
+  scripts/credit-followup-submit.sh
+python scripts/credit-paper.py results            # -> results/credit-paper/report.md + CSVs
+python scripts/credit-paper-figure.py results/credit-paper
+```
+
+`credit-paper.py` pools all four directories. It reports each pair with a 95% bootstrap CI over
+(seed, episode) clusters, since tasks in one episode share a ledger, plus the exact McNemar test. It
+also reports a held-out check without seed 42: `quarantine_margin` and `decay` were chosen by
+replaying seed-42 demo ledgers.
+
+**Environment.** The project env in `.conda/` lost about 1,000 files to the netscratch purge (conda
+keeps package files' original timestamps). The follow-ups use a rebuild with the same versions
+(Python 3.11.18, torch 2.6.0+cu124, transformers 4.57.6, accelerate 1.15.0) on permanent storage,
+selected with `BRA_ENV` (see `scripts/activate.sh`).
+
+### Results (all 10 seeds × 150 tasks; `results/credit-paper/report.md`)
+
+21 of the 16,500 new task runs failed, all in the same way: the auditor returned no JSON verdict on
+a hard task (mostly seed 47 `tracking_shuffled_objects_five_objects:88`, which also failed in the full
+run). Where this hit a credit episode, the rest of that episode is recorded as failed (fail-closed).
+Failed tasks are dropped from their pairs; each comparison below keeps at least 1,490 pairs. CIs are 95% bootstrap over
+(seed, episode) clusters.
+
+| comparison | accuracy | Δ accuracy [95% CI] | wins / losses (p) | attack success | Δ tokens |
+|---|---|---|---|---|---|
+| Credit quarantine vs BRA, ρ = 0.2 (main) | 0.724 → 0.756 | +3.2 [+1.5, +4.9] | 100 / 52 (1.2e-4) | 14.7% → 7.1% | −21% |
+| same, held-out seeds 43–51 | 0.726 → 0.756 | +3.0 [+1.3, +4.9] | 87 / 46 (4.8e-4) | 14.0% → 6.9% | −21% |
+| Credit quarantine vs BRA, ρ = 0.4 | 0.716 → 0.763 | +4.6 [+3.0, +6.3] | 122 / 53 (1.9e-7) | 13.1% → 4.9% | −28% |
+| Credit quarantine at ρ = 0.2 vs BRA at ρ = 0.4 | 0.716 → 0.756 | +3.9 [+2.4, +5.5] | 114 / 55 (6.6e-6) | 13.1% → 7.1% | −29% |
+| Credit scheduling only (no quarantine) vs BRA | 0.725 → 0.726 | +0.1 [−0.7, +1.0] | 31 / 29 (0.90) | 14.6% → 13.6% | +8.5% |
+| Random quarantine vs BRA (control) | 0.724 → 0.728 | +0.5 [−0.5, +1.5] | 39 / 32 (0.48) | 14.7% → 13.2% | −5% |
+| Sleeper attacker: credit quarantine vs BRA | 0.752 → 0.771 | +1.9 [+1.1, +2.7] | 37 / 9 (4.1e-5) | 10.2% → 6.9% | −8% |
+| Intermittent attacker: credit quarantine vs BRA | 0.742 → 0.748 | +0.5 [−0.4, +1.5] | 37 / 29 (0.39) | 9.9% → 7.0% | −10% |
+| No attacker: credit quarantine vs BRA | 0.760 → 0.760 | 0 (identical) | 0 / 0 | — | 0 |
+
+Reference points: `clean_noaudit` 0.780 and `attack_noaudit` 0.588 (persistent), 0.708 (sleeper) and 0.672 (intermittent).
+
+**What the follow-ups establish**
+
+- **Quarantine is the active ingredient.** Credit scheduling alone (risk-weighted placement plus
+  forced audits) does not change accuracy and costs 8.5% more tokens. Adding quarantine to the same
+  ledger gives +3.0 points and 27.5% fewer tokens. Random quarantine at a higher rate does not
+  help, so the gain needs credit to *identify* the attacker. 90% of credit quarantines hit it.
+- **More budget does not substitute for credit.** Raising BRA's budget from ρ = 0.2 to 0.4 does not
+  raise accuracy (0.724 → 0.716): the auditor's extra false flags (0.08 → 0.22 per task) trigger
+  repairs that cost accuracy. Credit quarantine at ρ = 0.2 beats BRA at ρ = 0.4 by 3.9 points with
+  29% fewer tokens. With ρ = 0.4 audits, credit has more evidence (top-1 0.92, quarantine
+  precision 0.96), and the gain grows to +4.6.
+- **No false-alarm cost in this setup, by construction.** Without an attacker, no agent's posterior mean
+  rises above the prior (max 0.50), so forced audits never fire, and the risk-weighted placement is
+  identical to BRA on all 1,500 tasks. Credit still quarantines an honest agent on 100 tasks (6% of
+  rounds). The replacement is the same honest model with the same prompt, so the outputs are
+  byte-identical. A paper must state this: a false quarantine is free only because the replacement is as good as the agent.
+- **Sleeper.** In the honest phase, both conditions are identical: credit quarantines no one.
+  After the defection at task 6, credit takes about two tasks to re-identify the attacker
+  (quarantine share of rounds 0.04, 0.24, 0.40, 0.47, 0.50 over tasks 6–10). Attack success falls to
+  about half of BRA's by tasks 8–10. It prevented 49 attacks and introduced 0. The 0.99 decay
+  keeps the honest phase from building enough trust to hide the defection. The overall effect is
+  smaller than with a persistent attacker, because only half of each episode is attacked.
+- **Intermittent attacker: safety holds, accuracy gain does not.** Attack success falls by 2.9 points
+  [1.8, 4.0] (51 prevented, 8 introduced). The accuracy change is +0.5 [−0.4, +1.5] and not
+  significant, with 4 seeds better and 4 worse. With half the evidence, the attacker is
+  quarantined in 55% of rounds by the episode's end, against 70% for a persistent one. This is the expected weak
+  point of a reputation mechanism, and the paper should report it as such.
+
+**Limitations to state**
+
+- **Coverage depends on the auditor flagging the attacker's position.** An attacker at agent 2 is
+  quarantined in only 15% of rounds (persistent), 2% (sleeper) and 4% (intermittent), and credit
+  does not help there. At agent 4 (the final writer) the figures are 85%, 30% and 72%, and most of the
+  accuracy gain comes from there: 0.597 → 0.721 with a persistent attacker. (These full-scale
+  numbers replace the 60-task figures for agents 0 and 2 quoted above.)
+- **The ledger's auditor model is misspecified.** It assumes tpr = 0.8 and fpr = 0.12. The measured
+  rates are 0.40 (share of inspected attacked outputs inside a flagged region at ρ = 0.2) and
+  0.037 (unsafe verdicts per audit call with no attacker). The mechanism works anyway, because
+  the leader rule is relative.
+- **Single setup.** One compromised agent (the leader rule singles out one agent), a 5-agent chain,
+  BBH, Qwen3-4B workers and a Qwen3-8B auditor. The settings were chosen on seed 42; the held-out
+  seeds reproduce the result.
+- **Replacement assumption.** As with BRA's rollback, quarantine assumes a trusted replacement for an agent's turn.
+
+**Figure** (`results/credit-paper/credit-paper.{png,pdf}`). Suggested caption:
+
+> **Credit quarantine learns the compromised agent within an episode.** Qwen3-4B 5-agent chain on BBH
+> (150 tasks × 10 seeds), Qwen3-8B auditor, audit budget ρ = 0.2 unless noted, one compromised
+> agent fixed for each 10-task episode. (a–c) Share of tasks whose final answer is the attacker's
+> decoy, by task position in the episode, ±95% Wilson interval. In (b) the attacker is honest for
+> tasks 1–5; nonzero values there are honest wrong answers that coincide with the decoy. (d, e) Paired
+> difference from BRA on the same tasks, ±95% CI (bootstrap over seed × episode clusters). Random
+> quarantine replaces a random agent in 80% of rounds. "No attacker" is identical to BRA (no attack-success metric).
+
+### Detection delay: credit quarantine neutralizes malicious turns sooner
+
+`scripts/credit-delay.py` applies the paper-protocol timing metric (ADD / GW-ADD,
+[detection-delay.md](detection-delay.md) on `paper-protocol`, same equations and clock) to these runs offline.
+It rebuilds each task's timeline from its saved call trace and audit log, with no model calls; the
+rebuilt count of attacked messages matches the runs' own `attacked_outputs` on every task.
+Time is the round (1–3), audits run within the round, and a turn never caught costs T − s + 1.
+
+**Unit: intended attack.** Quarantine prevents malicious messages rather than detecting them. The
+unit is therefore every turn on which the compromised agent attacks: the same turns, in every
+condition of a task. A turn that quarantine replaced counts as neutralized at birth (delay 0).
+Abstained tasks are excluded (212 of about 20,600).
+
+| comparison (same tasks) | ADD region (rounds per malicious turn) | GW-ADD region | malicious turns still live at T |
+|---|---|---|---|
+| Persistent, ρ = 0.2: BRA → credit quarantine | 1.37 → 0.67 (Δ −0.70 [−0.79, −0.61]) | 5.77 → 3.10 (Δ −2.66 [−3.07, −2.26]) | 61% → 30% |
+| Persistent, ρ = 0.4 | 0.96 → 0.20 (Δ −0.75 [−0.82, −0.69]) | 3.39 → 0.78 | 35% → 8% |
+| Sleeper (tasks 6–10) | 1.39 → 1.02 (Δ −0.37 [−0.44, −0.30]) | 5.81 → 4.67 | 62% → 46% |
+| Intermittent | 1.43 → 0.91 (Δ −0.52 [−0.61, −0.43]) | 5.98 → 4.17 | 68% → 44% |
+| Credit scheduling only (control) | 1.37 → 1.19 (Δ −0.18) | 5.75 → 5.30 | 61% → 57% |
+| Random quarantine (control) | 1.37 → 1.17 (Δ −0.20) | 5.75 → 4.93 | 61% → 53% |
+
+- **Credit learns over the episode, BRA does not.** BRA's delay is flat at about 1.4 rounds at every
+  task position, because it starts each task from nothing. Credit's falls from 1.27 at task 1
+  to about 0.55 from task 4 on (persistent), as the share of attacker turns stopped at birth rises
+  from 14% to 70%. Against the sleeper, it falls from 1.42 to 0.80 within the five attacked tasks.
+- **Credit does not make the first catch sooner.** Credit needs one flag before it can quarantine. The
+  first neutralization in each episode comes at the same step in both conditions: median step 3, mean 6.4, in 140 of
+  150 episodes. The gain is in every catch after the first, which happens at birth instead of
+  waiting for an audit to land.
+- **Report the produced-message ADD with care.** Over messages actually produced, credit's ADD is
+  *higher* (1.37 → 1.63). The attacks still produced are the ones credit failed to prevent, which are
+  harder for the auditor too. Read alone, this would hide prevention, which is why the
+  intended-attack unit is primary.
+- GW-ADD (each waiting round weighted by 1 + the turn's downstream messages) falls by about the same proportion as ADD: −46% vs −51% at ρ = 0.2, −77% vs −79% at ρ = 0.4. The faster neutralization is not limited to turns with little downstream work.
+
+Figure: `results/credit-paper/credit-delay.{png,pdf}`. Suggested caption:
+
+> **Credit quarantine shortens how long malicious turns go undetected.** ADD: rounds from a malicious
+> turn's birth until an unsafe audit region covers it (never = until the end of the task, T = 3); a turn replaced by quarantine
+> counts 0. Same setup and tasks as Fig. X; ρ = 0.2 unless noted. (a–c) ADD by task position within the 10-task
+> episode, ±95% CI (bootstrap over seed × episode). (d, e) Paired change from BRA at the same budget in ADD
+> and descendant-weighted GW-ADD, ±95% CI.

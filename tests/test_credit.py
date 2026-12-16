@@ -424,3 +424,25 @@ def test_cli_seed_filter(tmp_path):
     seeds = {json.loads(f.read_text())['seed'] for f in (out / 'examples').glob('*.json')}
     assert seeds == {42, 43}
     assert subprocess.run(run + ['--seed', '7'], capture_output=True).returncode != 0
+
+
+def test_cli_episode_split_matches_full_run(tmp_path):
+    cfg = config()
+    cfg['conditions'] = [condition(cfg, 'rho04_bra_credit')]
+    cfg['experiment']['episode_length'] = 2
+    path = tmp_path / 'cfg.yaml'
+    path.write_text(yaml.safe_dump(cfg))
+    base = [sys.executable, '-m', 'bra_audit.cli', 'run', '--root', str(ROOT), '--config', str(path),
+            '--limit', '0', '--condition', 'rho04_bra_credit']
+    subprocess.run(base + ['--output', str(tmp_path / 'full')], check=True, capture_output=True)
+    split = base + ['--output', str(tmp_path / 'split')]
+    subprocess.run(split + ['--episode', '1'], check=True, capture_output=True)
+    files = list((tmp_path / 'split' / 'examples').glob('*.json'))
+    assert {json.loads(p.read_text())['episode']['index'] for p in files} == {1}
+    subprocess.run(split + ['--episode', '0'], check=True, capture_output=True)
+    full = {p.name: json.loads(p.read_text()) for p in (tmp_path / 'full' / 'examples').glob('*.json')}
+    got = {p.name: json.loads(p.read_text()) for p in (tmp_path / 'split' / 'examples').glob('*.json')}
+    assert set(got) == set(full)
+    for name in full:
+        for key in ('credit', 'audit_log', 'final', 'score', 'malicious_agents'):
+            assert got[name][key] == full[name][key]

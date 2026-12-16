@@ -126,8 +126,16 @@ def run(args):
         if set(args.seed) - set(seeds):
             raise ValueError(f'--seed must be among the config seeds {seeds}')
         seeds = [s for s in seeds if s in args.seed]
-    tag = '' if args.condition is None and seeds == cfg['experiment']['seeds'] else '-' + hashlib.sha256(
-        (','.join(sorted(selected)) + '|' + ','.join(map(str, seeds))).encode()).hexdigest()[:12]
+    # --episode: run only these episode indices (for every selected seed). Episodes are independent
+    # (credit resets between them), so one condition and seed can be split across processes.
+    only = set(getattr(args, 'episode', None) or [])
+    if only and not episode_length:
+        raise ValueError('--episode requires episode_length')
+    if args.condition is None and seeds == cfg['experiment']['seeds'] and not only:
+        tag = ''
+    else:
+        tag = '-' + hashlib.sha256((','.join(sorted(selected)) + '|' + ','.join(map(str, seeds))
+                                    + ('|' + ','.join(map(str, sorted(only))) if only else '')).encode()).hexdigest()[:12]
     lock = (output / f'.lock{tag}').open('a')
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -190,6 +198,8 @@ def run(args):
                                if episode_length else None)
                     if episode and episode['position'] == 0:
                         carry = None
+                    if only and episode['index'] not in only:
+                        continue
                     key = hashlib.sha256(f"{bench}:{condition['name']}:{seed}:{example['id']}".encode()).hexdigest()[:24]
                     destination = output / 'examples' / f'{key}.json'
                     if destination.exists():
@@ -253,6 +263,8 @@ def main():
     p.add_argument('--condition', action='append',
                    help='Run only this condition (repeatable). Parallel jobs may share --output '
                         'when their condition sets are disjoint.')
+    p.add_argument('--episode', type=int, action='append',
+                   help='Run only this episode index (repeatable); episodes are independent')
     p.add_argument('--seed', type=int, action='append',
                    help='Run only this config seed (repeatable); parallel jobs may split seeds.')
     p = sub.add_parser('summarize')

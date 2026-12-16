@@ -1,4 +1,4 @@
-# Multi-Agent Safety
+# Efficient Monitoring of Inter-Agent Messaging
 
 This is the codebase for our system class project on budgeted runtime auditing of LLM multi-agent systems. Our main BBH experiments use Qwen3-32B via AWS Bedrock. The [agent-credit branch](https://github.com/Haichuan23/multi-agent-submission/tree/agent-credit) has separate instructions.
 
